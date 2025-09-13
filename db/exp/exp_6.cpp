@@ -34,8 +34,14 @@
 #include <random>
 #include <algorithm>
 #include <map>
+#include <set>
 
+#include "compute/batch/bool/BoolAndBatchOperator.h"
 #include "conf/DbConf.h"
+#include "utils/StringUtils.h"
+
+static int64_t PLAIN_START_DATE = Math::randInt(); // [199401, 199404)
+static int64_t PLAIN_END_DATE   = PLAIN_START_DATE + 3;
 
 // Forward declarations
 void generateTestData(int orders_rows, int lineitem_rows,
@@ -73,13 +79,13 @@ int main(int argc, char *argv[]) {
 
     // Read parameters from command line
     int orders_rows = 1000;
-    int lineitem_rows = 3000;
+    int lineitem_rows = 1000;
 
     if (Conf::_userParams.count("rows1")) {
-        orders_rows = std::stoi(Conf::_userParams["orders_rows"]);
+        orders_rows = std::stoi(Conf::_userParams["rows1"]);
     }
     if (Conf::_userParams.count("rows2")) {
-        lineitem_rows = std::stoi(Conf::_userParams["lineitem_rows"]);
+        lineitem_rows = std::stoi(Conf::_userParams["rows2"]);
     }
 
     if (Comm::isClient()) {
@@ -89,8 +95,7 @@ int main(int argc, char *argv[]) {
     // Generate test data
     std::vector<int64_t> o_orderkey_data, o_orderpriority_data, o_orderdate_data;
     std::vector<int64_t> l_orderkey_data, l_commitdate_data, l_receiptdate_data;
-    generateTestData(orders_rows, lineitem_rows,
-                     o_orderkey_data, o_orderpriority_data, o_orderdate_data,
+    generateTestData(orders_rows, lineitem_rows, o_orderkey_data, o_orderpriority_data, o_orderdate_data,
                      l_orderkey_data, l_commitdate_data, l_receiptdate_data);
 
     // Convert to secret shares for 2PC
@@ -103,10 +108,12 @@ int main(int argc, char *argv[]) {
 
     int64_t start_date, end_date;
     if (Comm::isClient()) {
-        int64_t start_date0 = Math::randInt();
-        int64_t start_date1 = Math::randInt();
-        int64_t end_date0 = Math::randInt();
-        int64_t end_date1 = Math::randInt();
+        int64_t rand_int0 = Math::randInt();
+        int64_t start_date0 = PLAIN_START_DATE ^ rand_int0;
+        int64_t start_date1 = rand_int0;
+        int64_t rand_int1 = Math::randInt();
+        int64_t end_date0 = PLAIN_END_DATE ^ rand_int1;
+        int64_t end_date1 = rand_int1;
         Comm::send(start_date0, 64, 0, tid);
         Comm::send(end_date0, 64, 0, tid);
         Comm::send(start_date1, 64, 1, tid);
@@ -118,29 +125,36 @@ int main(int argc, char *argv[]) {
 
     View result_view;
     if (Comm::isServer()) {
-        auto query_start = System::currentTimeMillis();
-
         // Create tables
         auto orders_view = createOrdersTable(o_orderkey_shares, o_orderpriority_shares, o_orderdate_shares);
         auto lineitem_view = createLineitemTable(l_orderkey_shares, l_commitdate_shares, l_receiptdate_shares);
 
-        // Step 1: Filter orders by date range
-        auto filtered_orders = filterOrdersByDate(orders_view, start_date, end_date, tid);
+        auto query_start = System::currentTimeMillis();
 
-        // Step 2: Filter lineitem by commit date < receipt date
-        auto filtered_lineitem = filterLineitemByCommitDate(lineitem_view, tid);
+        View filtered_orders, filtered_lineitem;
+        if (DbConf::BASELINE_MODE) {
+            // Step 1: Filter orders by date range
+            filtered_orders = filterOrdersByDate(orders_view, start_date, end_date, tid);
+            // Step 2: Filter lineitem by commit date < receipt date
+            filtered_lineitem = filterLineitemByCommitDate(lineitem_view, tid);
+        } else {
+            auto f = ThreadPoolSupport::submit([&] {
+                return filterOrdersByDate(orders_view, start_date, end_date, tid);
+            });
+            filtered_lineitem = filterLineitemByCommitDate(lineitem_view, tid + 10000);
+            filtered_orders = f.get();
+        }
 
         // Step 3: Execute EXISTS clause (semi-join)
         auto exists_results = executeExistsClause(filtered_orders, filtered_lineitem, tid);
-
         // Step 4: Filter orders by EXISTS results
         auto final_orders = filterOrdersByExists(filtered_orders, exists_results, tid);
 
         // Step 5: GROUP BY o_orderpriority and COUNT(*)
         result_view = executeGroupByCount(final_orders, tid);
 
-        // Step 6: ORDER BY o_orderpriority
-        result_view = executeSortByPriority(result_view, tid);
+        // Step 6: ORDER BY o_orderpriority (NO NEED, Already sorted in last process)
+        // result_view = executeSortByPriority(result_view, tid);
 
         auto query_end = System::currentTimeMillis();
         Log::i("Total query execution time: {}ms", query_end - query_start);
@@ -240,6 +254,7 @@ View filterOrdersByDate(View &orders_view, int64_t start_date, int64_t end_date,
     std::vector<View::ComparatorType> comparatorTypes = {View::GREATER_EQ, View::LESS};
     std::vector<int64_t> constShares = {start_date, end_date};
 
+
     View filtered_view = orders_view;
     filtered_view.filterAndConditions(fieldNames, comparatorTypes, constShares, tid);
 
@@ -313,11 +328,13 @@ std::vector<int64_t> executeExistsClause(View &filtered_orders, View &filtered_l
 }
 
 View filterOrdersByExists(View &filtered_orders, std::vector<int64_t> &exists_results, int tid) {
-    View final_orders = filtered_orders;
-    final_orders._dataCols[final_orders.colNum() + View::VALID_COL_OFFSET] = exists_results;
-    final_orders.clearInvalidEntries(tid);
+    int vIdx = filtered_orders.colNum() + View::VALID_COL_OFFSET;
+    auto new_valid = BoolAndBatchOperator(&filtered_orders._dataCols[vIdx], &exists_results, 1, 0,
+                        tid, SecureOperator::NO_CLIENT_COMPUTE).execute()->_zis;
+    filtered_orders._dataCols[vIdx] = std::move(new_valid);
 
-    return final_orders;
+    // 不压缩
+    return filtered_orders;
 }
 
 View executeGroupByCount(View &final_orders, int tid) {
