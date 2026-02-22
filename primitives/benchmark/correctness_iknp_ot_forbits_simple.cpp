@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
     IntermediateDataSupport::init();
 
     const int task = System::nextTask();
-    const int sender = 0;
+    const int sender = 1;
     const int limbs = 256; // 256 limbs * 64 bits = 16384 OTs
 
     const bool isSender = (Comm::rank() == sender);
