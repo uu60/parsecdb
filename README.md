@@ -266,7 +266,7 @@ Common runtime options:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--comm_type=mpi|tcp` | `mpi` | Communication backend |
+| `--comm_type=mpi\|tcp` | `mpi` | Communication backend |
 | `--tcp_rank=N` | `0` | Logical rank for TCP mode |
 | `--tcp_size=N` | `3` | Party count for TCP mode; currently must be `3` |
 | `--tcp_host=IP` | `127.0.0.1` | IPv4 host used for outbound TCP peer connections |
@@ -274,35 +274,35 @@ Common runtime options:
 | `--batch_size=N` | `1000` | Batch size used by operators and database code |
 | `--task_tag_bits=N` | `6` | Task/message tag partitioning parameter |
 | `--local_threads=N` | hardware concurrency `* 100` | Local worker count |
-| `--thread_pool=async|ctpl_pool|tbb_pool` | `async` | Thread-pool implementation |
-| `--disable_multi_thread=true|false` | `false` | Disable multi-thread execution |
-| `--enable_intra_operator_parallelism=true|false` | `false` | Enable intra-operator parallelism |
-| `--enable_simd=true|false` | `true` | Enable SIMD acceleration paths |
-| `--enable_transfer_compression=true|false` | `false` | Enable transfer compression |
-| `--enable_redundant_ot=true|false` | `true` | Enable redundant OT logic |
-| `--enable_class_wise_timing=true|false` | `false` | Collect class-level timing |
+| `--thread_pool=async\|ctpl_pool\|tbb_pool` | `async` | Thread-pool implementation |
+| `--disable_multi_thread=true\|false` | `false` | Disable multi-thread execution |
+| `--enable_intra_operator_parallelism=true\|false` | `false` | Enable intra-operator parallelism |
+| `--enable_simd=true\|false` | `true` | Enable SIMD acceleration paths |
+| `--enable_transfer_compression=true\|false` | `false` | Enable transfer compression |
+| `--enable_redundant_ot=true\|false` | `true` | Enable redundant OT logic |
+| `--enable_class_wise_timing=true\|false` | `false` | Collect class-level timing |
 
 BMT options:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--bmt_method=bmt_background|bmt_jit|bmt_fixed` | `bmt_jit` | BMT acquisition strategy |
+| `--bmt_method=bmt_background\|bmt_jit\|bmt_fixed` | `bmt_jit` | BMT acquisition strategy |
 | `--bmt_pre_gen_seconds=N` | `0` | Background pre-generation time |
 | `--max_bmts=N` | `10000000` | Capacity of each background BMT queue |
 | `--bmt_usage_limit=N` | `1` | Reuse limit |
-| `--bmt_queue_type=cas_queue|lock_free_queue|lock_queue|spsc_queue` | `spsc_queue` | Queue implementation |
+| `--bmt_queue_type=cas_queue\|lock_free_queue\|lock_queue\|spsc_queue` | `spsc_queue` | Queue implementation |
 | `--bmt_queue_num=N` | `1` | Number of BMT queues |
 | `--bmt_gen_batch_size=N` | `10000` | BMT generation batch size |
-| `--disable_arith=true|false` | `true` | Disable arithmetic BMT generation; set `false` with `bmt_background` |
+| `--disable_arith=true\|false` | `true` | Disable arithmetic BMT generation; set `false` with `bmt_background` |
 
 Database options:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--enable_hash_join=true|false` | `true` | Enable hash-join implementation |
+| `--enable_hash_join=true\|false` | `true` | Enable hash-join implementation |
 | `--shuffle_bucket_num=N` | `32` | Number of shuffle buckets |
-| `--baseline_mode=true|false` | `false` | Disable optimizations for baseline runs |
-| `--no_compaction=true|false` | `false` | Disable compaction |
+| `--baseline_mode=true\|false` | `false` | Disable optimizations for baseline runs |
+| `--no_compaction=true\|false` | `false` | Disable compaction |
 
 ## Core API
 
