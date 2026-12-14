@@ -157,42 +157,55 @@ void TcpComm::receive_(std::string& target, int senderRank, int tag) {
     target.assign(payload.begin(), payload.end());
 }
 
+// Asynchronous operations do not start a thread per message. A send completes immediately: the peer's reader thread
+// drains its socket continuously, so a blocking write cannot deadlock. A receive reserves its place in the message
+// order now and takes the message when it is waited on.
+template <typename Send> static TcpRequestWrapper* completedSend(Send send) {
+    std::promise<void> done;
+    try {
+        send();
+        done.set_value();
+    } catch (...) {
+        done.set_exception(std::current_exception());
+    }
+    return new TcpRequestWrapper(done.get_future());
+}
+
 TcpRequestWrapper* TcpComm::sendAsync_(const std::vector<int64_t>& source, int width, int receiverRank, int tag) {
-    auto sourceCopy = source;
-    return new TcpRequestWrapper(
-        std::async(std::launch::async, [this, sourceCopy = std::move(sourceCopy), width, receiverRank, tag]() {
-            send_(sourceCopy, width, receiverRank, tag);
-        }));
+    return completedSend([&]() { send_(source, width, receiverRank, tag); });
 }
 
 TcpRequestWrapper* TcpComm::sendAsync_(const int64_t& source, int width, int receiverRank, int tag) {
-    return new TcpRequestWrapper(std::async(
-        std::launch::async, [this, source, width, receiverRank, tag]() { send_(source, width, receiverRank, tag); }));
+    return completedSend([&]() { send_(source, width, receiverRank, tag); });
 }
 
 TcpRequestWrapper* TcpComm::sendAsync_(const std::string& source, int receiverRank, int tag) {
-    auto sourceCopy = source;
-    return new TcpRequestWrapper(std::async(std::launch::async, [this, sourceCopy = std::move(sourceCopy), receiverRank,
-                                                                 tag]() { send_(sourceCopy, receiverRank, tag); }));
+    return completedSend([&]() { send_(source, receiverRank, tag); });
 }
 
 TcpRequestWrapper* TcpComm::receiveAsync_(int64_t& target, int width, int senderRank, int tag) {
-    return new TcpRequestWrapper(std::async(
-        std::launch::async, [this, &target, width, senderRank, tag]() { receive_(target, width, senderRank, tag); }));
-}
-
-TcpRequestWrapper* TcpComm::receiveAsync_(std::vector<int64_t>& target, int count, int width, int senderRank, int tag) {
-    return new TcpRequestWrapper(std::async(std::launch::async, [this, &target, count, width, senderRank, tag]() {
-        receive_(target, width, senderRank, tag);
-        if (count >= 0 && static_cast<int>(target.size()) > count) {
-            target.resize(count);
-        }
+    uint64_t ticket = reserveTicket(senderRank, tag);
+    return new TcpRequestWrapper(std::async(std::launch::deferred, [this, &target, width, senderRank, tag, ticket]() {
+        target = decodeInt(takePayload(senderRank, tag, ticket), width);
     }));
 }
 
+TcpRequestWrapper* TcpComm::receiveAsync_(std::vector<int64_t>& target, int count, int width, int senderRank, int tag) {
+    uint64_t ticket = reserveTicket(senderRank, tag);
+    return new TcpRequestWrapper(
+        std::async(std::launch::deferred, [this, &target, count, width, senderRank, tag, ticket]() {
+            decodeVector(takePayload(senderRank, tag, ticket), width, target);
+            if (count >= 0 && static_cast<int>(target.size()) > count) {
+                target.resize(count);
+            }
+        }));
+}
+
 TcpRequestWrapper* TcpComm::receiveAsync_(std::string& target, int length, int senderRank, int tag) {
-    return new TcpRequestWrapper(std::async(std::launch::async, [this, &target, length, senderRank, tag]() {
-        receive_(target, senderRank, tag);
+    uint64_t ticket = reserveTicket(senderRank, tag);
+    return new TcpRequestWrapper(std::async(std::launch::deferred, [this, &target, length, senderRank, tag, ticket]() {
+        auto payload = takePayload(senderRank, tag, ticket);
+        target.assign(payload.begin(), payload.end());
         if (length >= 0 && static_cast<int>(target.size()) > length) {
             target.resize(length);
         }
@@ -257,7 +270,8 @@ void TcpComm::readerLoop(int senderRank) {
 
             {
                 std::lock_guard<std::mutex> lock(_messageMutex);
-                _pendingMessages[std::make_pair(senderRank, tag)].push_back(PendingMessage{std::move(payload)});
+                auto& mailbox = _mailboxes[std::make_pair(senderRank, tag)];
+                mailbox.messages.emplace(mailbox.nextArrival++, std::move(payload));
             }
             _messageCv.notify_all();
         }
@@ -371,26 +385,32 @@ void TcpComm::sendPayload(int receiverRank, int tag, const std::vector<char>& pa
 }
 
 std::vector<char> TcpComm::receivePayload(int senderRank, int tag) {
+    return takePayload(senderRank, tag, reserveTicket(senderRank, tag));
+}
+
+uint64_t TcpComm::reserveTicket(int senderRank, int tag) {
     if (senderRank < 0 || senderRank >= _size || senderRank == _rank) {
         throw std::runtime_error("Invalid sender rank.");
     }
+    std::lock_guard<std::mutex> lock(_messageMutex);
+    return _mailboxes[std::make_pair(senderRank, tag)].nextTicket++;
+}
 
+std::vector<char> TcpComm::takePayload(int senderRank, int tag, uint64_t ticket) {
     auto key = std::make_pair(senderRank, tag);
     std::unique_lock<std::mutex> lock(_messageMutex);
-    _messageCv.wait(lock, [this, &key]() {
-        auto it = _pendingMessages.find(key);
-        if (it != _pendingMessages.end() && !it->second.empty()) {
-            return true;
-        }
-        return _readerError || _shuttingDown;
+    // The reserved ticket keeps the mailbox alive until this receive has taken its message.
+    auto& mailbox = _mailboxes[key];
+    _messageCv.wait(lock, [this, &mailbox, ticket]() {
+        return mailbox.messages.count(ticket) != 0 || _readerError || _shuttingDown;
     });
 
-    auto it = _pendingMessages.find(key);
-    if (it != _pendingMessages.end() && !it->second.empty()) {
-        auto payload = std::move(it->second.front().payload);
-        it->second.pop_front();
-        if (it->second.empty()) {
-            _pendingMessages.erase(it);
+    auto it = mailbox.messages.find(ticket);
+    if (it != mailbox.messages.end()) {
+        auto payload = std::move(it->second);
+        mailbox.messages.erase(it);
+        if (mailbox.messages.empty() && mailbox.nextTicket == mailbox.nextArrival) {
+            _mailboxes.erase(key);
         }
         return payload;
     }

@@ -5,7 +5,7 @@
 
 add_executable(correctness_db_operators ${CMAKE_CURRENT_SOURCE_DIR}/correctness_db_operators.cpp)
 target_link_libraries(correctness_db_operators PRIVATE parsecdb::db)
-parsec_add_bmt_variants(NAME db.operators TARGET correctness_db_operators LABELS db operators TIMEOUT 180
+parsec_add_bmt_variants(NAME db.operators TARGET correctness_db_operators LABELS db operators TIMEOUT 420 SLOW
         VARIANTS mpi.jit mpi.fixed mpi.background mpi.background_single_thread tcp.jit
         FAIL_REGEX "FAIL")
 

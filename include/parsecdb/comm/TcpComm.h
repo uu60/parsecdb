@@ -6,7 +6,6 @@
 
 #include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <exception>
 #include <map>
 #include <mutex>
@@ -18,8 +17,13 @@ namespace parsecdb {
 
 class TcpComm : public Comm {
   private:
-    struct PendingMessage {
-        std::vector<char> payload;
+    // Messages from one sender with one tag. Receives take a ticket when they are posted and the reader thread numbers
+    // messages as they arrive; ticket n consumes the n-th message. This matches posted receives to messages in posting
+    // order, as MPI does, even when an asynchronous receive is completed after a later blocking one.
+    struct Mailbox {
+        uint64_t nextArrival{0};
+        uint64_t nextTicket{0};
+        std::map<uint64_t, std::vector<char>> messages;
     };
 
     int _rank{};
@@ -36,7 +40,7 @@ class TcpComm : public Comm {
     int _activeReaders{0};
     bool _shuttingDown{false};
     std::exception_ptr _readerError;
-    std::map<std::pair<int, int>, std::deque<PendingMessage>> _pendingMessages;
+    std::map<std::pair<int, int>, Mailbox> _mailboxes;
 
   public:
     TcpComm();
@@ -98,6 +102,10 @@ class TcpComm : public Comm {
     void sendPayload(int receiverRank, int tag, const std::vector<char>& payload);
 
     std::vector<char> receivePayload(int senderRank, int tag);
+
+    uint64_t reserveTicket(int senderRank, int tag);
+
+    std::vector<char> takePayload(int senderRank, int tag, uint64_t ticket);
 
     bool readNextMessage(int senderRank, int& tag, std::vector<char>& payload);
 

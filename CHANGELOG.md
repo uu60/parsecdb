@@ -60,6 +60,10 @@ Until 1.0.0, minor versions may contain breaking API changes.
   background BMTs.
 
 ### Fixed
+- The TCP backend started a new thread for every asynchronous send and receive. With JIT BMTs the servers spent most
+  of their time creating threads, and `db.operators.tcp.jit` exceeded its CTest timeout. Asynchronous sends now
+  complete immediately and receives are taken when waited on; a receive reserves its place when it is posted, so
+  receives on one tag still match messages in posting order.
 - MPI transfer compression (`--enable_transfer_compression=true`) sent widths 9..16 through `int` buffers typed
   `MPI_INT16_T`, garbling the data, and asynchronous compressed transfers freed their buffers twice.
 - Arithmetic less-than and equality refused background BMTs, and arithmetic mux ignored BMTs passed with `setBmts()`
