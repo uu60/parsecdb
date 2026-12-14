@@ -67,7 +67,8 @@ int main(int argc, char* argv[]) {
         }
 
         auto start = System::currentTimeMillis();
-        v.sort(sortColumns, ascendingOrders, 0);
+        // the tag base must carry a task prefix: task 0 belongs to the background BMT generators
+        v.sort(sortColumns, ascendingOrders, System::nextTask() << (32 - Conf::TASK_TAG_BITS));
         Log::i("Multi-column sort time (all {} columns): {}ms", cols, System::currentTimeMillis() - start);
         // Views::revealAndPrint(v);
     }
