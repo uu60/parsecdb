@@ -30,6 +30,7 @@ class TcpComm : public Comm {
     int _size{3};
     int _basePort{18000};
     std::string _host{"127.0.0.1"};
+    std::vector<std::string> _hosts; // --tcp_hosts=ip0,ip1,...: per-rank address (overrides _host)
     int _listenFd{-1};
     std::vector<int> _peerFds;
     std::vector<std::mutex> _sendMutexes;

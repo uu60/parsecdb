@@ -219,6 +219,17 @@ void TcpComm::parseConfig(int argc, char** argv) {
     _size = static_cast<int>(parseIntParam("tcp_size", 3));
     _basePort = static_cast<int>(parseIntParam("tcp_base_port", 18000));
     _host = parseStringParam("tcp_host", "127.0.0.1");
+    // ranks on several machines: --tcp_hosts=<addr of rank 0>,<addr of rank 1>,...
+    const std::string hosts = parseStringParam("tcp_hosts", "");
+    for (size_t pos = 0; !hosts.empty() && pos <= hosts.size();) {
+        const size_t comma = hosts.find(',', pos);
+        const size_t end = comma == std::string::npos ? hosts.size() : comma;
+        _hosts.push_back(hosts.substr(pos, end - pos));
+        pos = end + 1;
+    }
+    if (!_hosts.empty() && static_cast<int>(_hosts.size()) != _size) {
+        throw std::runtime_error("tcp_hosts must list one address per rank.");
+    }
 
     if (_rank < 0 || _rank >= _size) {
         throw std::runtime_error("tcp_rank must be in [0, tcp_size).");
@@ -323,7 +334,8 @@ int TcpComm::connectToPeer(int peerRank) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(_basePort + peerRank));
-    if (inet_pton(AF_INET, _host.c_str(), &addr.sin_addr) != 1) {
+    const std::string& host = _hosts.empty() ? _host : _hosts[peerRank];
+    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
         throw std::runtime_error("tcp_host must be an IPv4 address.");
     }
 

@@ -250,7 +250,7 @@ tools/run-local.sh --comm tcp --base-port 18000 ./build/dev/tests/protocol/corre
 
 TCP rank `r` listens on `tcp_base_port + r`. With the default base port, ranks listen on ports `18000`, `18001`, and `18002`.
 
-The current TCP backend uses one IPv4 `tcp_host` value for outbound peer connections and is restricted to `--tcp_size=3`. It is primarily intended for local or controlled single-host experiments; use MPI for general multi-machine placement.
+The TCP backend is restricted to `--tcp_size=3`. By default every rank connects to the one IPv4 `tcp_host`; to place ranks on several machines, give each rank's address with `--tcp_hosts=IP0,IP1,IP2` (the same list on every rank).
 
 ## Configuration
 
@@ -270,6 +270,7 @@ Common runtime options:
 | `--tcp_rank=N` | `0` | Logical rank for TCP mode |
 | `--tcp_size=N` | `3` | Party count for TCP mode; currently must be `3` |
 | `--tcp_host=IP` | `127.0.0.1` | IPv4 host used for outbound TCP peer connections |
+| `--tcp_hosts=IP0,IP1,IP2` | unset | Per-rank IPv4 addresses (ranks on several machines); overrides `--tcp_host` |
 | `--tcp_base_port=PORT` | `18000` | Base TCP port; rank `r` uses `PORT + r` |
 | `--batch_size=N` | `1000` | Batch size used by operators and database code |
 | `--task_tag_bits=N` | `6` | Task/message tag partitioning parameter |

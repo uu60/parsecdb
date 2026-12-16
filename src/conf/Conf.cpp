@@ -80,6 +80,7 @@ void printHelp() {
               << "  --thread_pool=async|ctpl_pool|tbb_pool\n"
               << "  --comm_type=mpi|tcp\n"
               << "  --tcp_rank=N --tcp_size=N --tcp_host=IP --tcp_base_port=PORT\n"
+              << "  --tcp_hosts=IP0,IP1,IP2   (per-rank addresses, overrides --tcp_host)\n"
               << "  --batch_size=N\n"
               << "  --enable_transfer_compression=true|false\n"
               << "  --enable_redundant_ot=true|false\n"
