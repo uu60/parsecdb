@@ -252,6 +252,14 @@ TCP rank `r` listens on `tcp_base_port + r`. With the default base port, ranks l
 
 The TCP backend is restricted to `--tcp_size=3`. By default every rank connects to the one IPv4 `tcp_host`; to place ranks on several machines, give each rank's address with `--tcp_hosts=IP0,IP1,IP2` (the same list on every rank).
 
+The link between the two servers can be protected with `--tcp_secure=auth|aead` (default `off`). Each run, the
+servers exchange ephemeral X25519 keys, prove knowledge of the shared identity key (`--tcp_identity_key`, an
+HMAC-SHA256 over both public keys) and derive one AES-128 key per direction with HKDF-SHA256. Every message then
+carries a 16-byte GCM tag over its header, a per-direction sequence number and its payload (encrypted with `aead`);
+the receiver accepts only the next sequence number. A wrong or missing identity key, a bad `--tcp_secure` value or
+a server without the option stops the run. The client's links are not protected. Generate a key with
+`openssl rand -hex 32 > id.key` and give the same file to both servers.
+
 ## Configuration
 
 All runtime options use `--name=value` or `--flag` syntax.
@@ -271,6 +279,8 @@ Common runtime options:
 | `--tcp_size=N` | `3` | Party count for TCP mode; currently must be `3` |
 | `--tcp_host=IP` | `127.0.0.1` | IPv4 host used for outbound TCP peer connections |
 | `--tcp_hosts=IP0,IP1,IP2` | unset | Per-rank IPv4 addresses (ranks on several machines); overrides `--tcp_host` |
+| `--tcp_secure=off\|auth\|aead` | `off` | Protection of the TCP link between the two servers: `auth` authenticates every message (AES-128-GMAC), `aead` also encrypts it (AES-128-GCM); both reject replayed, reordered or altered messages |
+| `--tcp_identity_key=FILE` | unset | Required on both servers with `--tcp_secure` other than `off`: the 32-byte key the servers share (raw, or 64 hex characters) |
 | `--tcp_base_port=PORT` | `18000` | Base TCP port; rank `r` uses `PORT + r` |
 | `--batch_size=N` | `1000` | Batch size used by operators and database code |
 | `--task_tag_bits=N` | `6` | Task/message tag partitioning parameter |

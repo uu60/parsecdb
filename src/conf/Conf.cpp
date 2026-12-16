@@ -62,6 +62,19 @@ Conf::CommT parseCommType(const std::string& value) {
     throw std::runtime_error("Unknown comm_type value.");
 }
 
+Conf::TcpSecureT parseTcpSecure(const std::string& value) {
+    if (value == "off") {
+        return Conf::TCP_SECURE_OFF;
+    }
+    if (value == "auth") {
+        return Conf::TCP_SECURE_AUTH;
+    }
+    if (value == "aead") {
+        return Conf::TCP_SECURE_AEAD;
+    }
+    throw std::runtime_error("Unknown tcp_secure value.");
+}
+
 void printHelp() {
     std::cout << "Allowed options:\n"
               << "  --help\n"
@@ -81,6 +94,7 @@ void printHelp() {
               << "  --comm_type=mpi|tcp\n"
               << "  --tcp_rank=N --tcp_size=N --tcp_host=IP --tcp_base_port=PORT\n"
               << "  --tcp_hosts=IP0,IP1,IP2   (per-rank addresses, overrides --tcp_host)\n"
+              << "  --tcp_secure=off|auth|aead --tcp_identity_key=FILE   (server-server TCP link protection)\n"
               << "  --batch_size=N\n"
               << "  --enable_transfer_compression=true|false\n"
               << "  --enable_redundant_ot=true|false\n"
@@ -128,6 +142,10 @@ void Conf::init(int argc, char** argv) {
         if (AppConfig::has("comm_type")) {
             COMM_TYPE = parseCommType(AppConfig::getString("comm_type", ""));
         }
+        if (AppConfig::has("tcp_secure")) {
+            TCP_SECURE = parseTcpSecure(AppConfig::getString("tcp_secure", ""));
+        }
+        TCP_IDENTITY_KEY = AppConfig::getString("tcp_identity_key", TCP_IDENTITY_KEY);
         BATCH_SIZE = AppConfig::getInt("batch_size", BATCH_SIZE);
         ENABLE_TRANSFER_COMPRESSION = AppConfig::getBool("enable_transfer_compression", ENABLE_TRANSFER_COMPRESSION);
         ENABLE_REDUNDANT_OT = AppConfig::getBool("enable_redundant_ot", ENABLE_REDUNDANT_OT);

@@ -43,6 +43,18 @@ class TcpComm : public Comm {
     std::exception_ptr _readerError;
     std::map<std::pair<int, int>, Mailbox> _mailboxes;
 
+    // Secure transport on the server-server link (ranks 0 and 1), Conf::TCP_SECURE (--tcp_secure=off|auth|aead):
+    //   auth: AES-128-GMAC over header, sequence number and payload (integrity, no confidentiality)
+    //   aead: AES-128-GCM, payload encrypted, header and sequence number authenticated
+    // Per-run directional keys come from an X25519 exchange authenticated with a pre-shared identity key
+    // (Conf::TCP_IDENTITY_KEY, --tcp_identity_key=<file>, 32 bytes or 64 hex chars), HKDF-SHA256. The 96-bit
+    // nonce is the per-direction message counter, and the receiver accepts only the next counter value
+    // (anti-replay, anti-reorder).
+    std::vector<void*> _sendCtx;  // EVP_CIPHER_CTX* per peer, used under _sendMutexes[peer]
+    std::vector<void*> _recvCtx;  // EVP_CIPHER_CTX* per peer, used only by that peer's reader thread
+    std::vector<uint64_t> _sendSeq;
+    std::vector<uint64_t> _recvSeq;
+
   public:
     TcpComm();
 
@@ -87,6 +99,10 @@ class TcpComm : public Comm {
     void parseConfig(int argc, char** argv);
 
     void establishConnections();
+
+    bool securedPeer(int peer) const;
+
+    void secureHandshake(int peer);
 
     void startReaderThreads();
 

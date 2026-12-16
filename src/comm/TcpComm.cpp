@@ -15,6 +15,12 @@
 #include <thread>
 #include <unistd.h>
 
+#include <fstream>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/kdf.h>
+#include <openssl/crypto.h>
+
 namespace parsecdb {
 
 namespace {
@@ -62,6 +68,80 @@ constexpr int64_t SHUTDOWN_TIMEOUT_MS = 30000;
 std::runtime_error socketError(const std::string& message) {
     return std::runtime_error(message + ": " + std::strerror(errno));
 }
+
+constexpr size_t GCM_TAG = 16;
+constexpr size_t KEY_LEN = 16;
+
+void cryptoCheck(int ok, const char* what) {
+    if (ok != 1) {
+        throw std::runtime_error(std::string("secure transport: ") + what + " failed");
+    }
+}
+
+std::vector<unsigned char> loadIdentityKey(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("cannot read tcp_identity_key " + path);
+    }
+    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<unsigned char> key;
+    if (raw.size() == 32) {   // a raw key: taken as it is (it may end in bytes that look like whitespace)
+        key.assign(raw.begin(), raw.end());
+    } else {
+        std::string hex = raw;
+        while (!hex.empty() && (hex.back() == '\n' || hex.back() == '\r' || hex.back() == ' ')) {
+            hex.pop_back();
+        }
+        if (hex.size() != 64 || hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+            OPENSSL_cleanse(raw.data(), raw.size());
+            OPENSSL_cleanse(hex.data(), hex.size());
+            throw std::runtime_error("tcp_identity_key must hold 32 bytes or 64 hex characters");
+        }
+        for (size_t i = 0; i < 64; i += 2) {
+            key.push_back(static_cast<unsigned char>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+        }
+        OPENSSL_cleanse(hex.data(), hex.size());
+    }
+    OPENSSL_cleanse(raw.data(), raw.size());
+    return key;
+}
+
+std::vector<unsigned char> hmacSha256(const std::vector<unsigned char>& key, const std::vector<unsigned char>& msg) {
+    std::vector<unsigned char> out(32);
+    unsigned int len = 0;
+    if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), msg.data(), msg.size(), out.data(), &len) ||
+        len != 32) {
+        throw std::runtime_error("secure transport: HMAC failed");
+    }
+    return out;
+}
+
+std::vector<unsigned char> hkdfSha256(const std::vector<unsigned char>& ikm, const std::vector<unsigned char>& salt,
+                                      const std::string& info, size_t length) {
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
+    std::vector<unsigned char> out(length);
+    size_t outLen = length;
+    bool ok = ctx && EVP_PKEY_derive_init(ctx) == 1 && EVP_PKEY_CTX_set_hkdf_md(ctx, EVP_sha256()) == 1 &&
+              EVP_PKEY_CTX_set1_hkdf_salt(ctx, salt.data(), static_cast<int>(salt.size())) == 1 &&
+              EVP_PKEY_CTX_set1_hkdf_key(ctx, ikm.data(), static_cast<int>(ikm.size())) == 1 &&
+              EVP_PKEY_CTX_add1_hkdf_info(ctx, reinterpret_cast<const unsigned char*>(info.data()),
+                                          static_cast<int>(info.size())) == 1 &&
+              EVP_PKEY_derive(ctx, out.data(), &outLen) == 1 && outLen == length;
+    EVP_PKEY_CTX_free(ctx);
+    if (!ok) {
+        throw std::runtime_error("secure transport: HKDF failed");
+    }
+    return out;
+}
+
+// 96-bit GCM nonce: 4 zero bytes then the 64-bit message counter (big endian). Keys are per direction, so a
+// (key, nonce) pair never repeats within a run.
+void makeNonce(uint64_t seq, unsigned char nonce[12]) {
+    std::memset(nonce, 0, 4);
+    for (int i = 0; i < 8; ++i) {
+        nonce[11 - i] = static_cast<unsigned char>(seq >> (8 * i));
+    }
+}
 } // namespace
 
 TcpComm::TcpComm() : _peerFds(3, -1), _sendMutexes(3), _readerThreads(3) {}
@@ -78,7 +158,16 @@ void TcpComm::init_(int argc, char** argv) {
     _peerFds.assign(_size, -1);
     _sendMutexes = std::vector<std::mutex>(_size);
     _readerThreads = std::vector<std::thread>(_size);
+    _sendCtx.assign(_size, nullptr);
+    _recvCtx.assign(_size, nullptr);
+    _sendSeq.assign(_size, 0);
+    _recvSeq.assign(_size, 0);
     establishConnections();
+    for (int peer = 0; peer < _size; ++peer) {
+        if (securedPeer(peer)) {
+            secureHandshake(peer);
+        }
+    }
     startReaderThreads();
 }
 
@@ -126,6 +215,14 @@ void TcpComm::finalize_() {
     for (auto& fd : _peerFds) {
         closeFd(fd);
     }
+    for (auto* ctx : _sendCtx) {
+        EVP_CIPHER_CTX_free(static_cast<EVP_CIPHER_CTX*>(ctx));
+    }
+    for (auto* ctx : _recvCtx) {
+        EVP_CIPHER_CTX_free(static_cast<EVP_CIPHER_CTX*>(ctx));
+    }
+    _sendCtx.clear();
+    _recvCtx.clear();
 }
 
 bool TcpComm::isServer_() { return _rank == 0 || _rank == 1; }
@@ -234,6 +331,94 @@ void TcpComm::parseConfig(int argc, char** argv) {
     if (_rank < 0 || _rank >= _size) {
         throw std::runtime_error("tcp_rank must be in [0, tcp_size).");
     }
+
+    // Conf::init only reports a bad value; never fall back to a plain link because of a typo
+    if (AppConfig::has("tcp_secure") && parseStringParam("tcp_secure", "") != "off" &&
+        Conf::TCP_SECURE == Conf::TCP_SECURE_OFF) {
+        throw std::runtime_error("tcp_secure must be off, auth or aead.");
+    }
+    if (Conf::TCP_SECURE != Conf::TCP_SECURE_OFF && isServer_() && Conf::TCP_IDENTITY_KEY.empty()) {
+        throw std::runtime_error("tcp_secure needs tcp_identity_key on the servers.");
+    }
+}
+
+bool TcpComm::securedPeer(int peer) const {
+    // only the server-server link: the client exists to feed inputs and check results
+    return Conf::TCP_SECURE != Conf::TCP_SECURE_OFF && (_rank == 0 || _rank == 1) && (peer == 0 || peer == 1) && peer != _rank;
+}
+
+void TcpComm::secureHandshake(int peer) {
+    const int fd = _peerFds[peer];
+    auto identity = loadIdentityKey(Conf::TCP_IDENTITY_KEY);
+
+    // ephemeral X25519 key for this run
+    EVP_PKEY* mine = nullptr;
+    EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr);
+    cryptoCheck(kctx != nullptr && EVP_PKEY_keygen_init(kctx) == 1 && EVP_PKEY_keygen(kctx, &mine) == 1, "keygen");
+    EVP_PKEY_CTX_free(kctx);
+    unsigned char myPub[32];
+    size_t pubLen = sizeof(myPub);
+    cryptoCheck(EVP_PKEY_get_raw_public_key(mine, myPub, &pubLen) == 1 && pubLen == 32, "public key");
+
+    unsigned char peerPub[32];
+    writeAll(fd, myPub, sizeof(myPub));
+    if (!readAll(fd, peerPub, sizeof(peerPub))) {
+        throw std::runtime_error("secure transport: peer closed during handshake");
+    }
+
+    // transcript = "parsec-tcp-v1" | pub of rank 0 | pub of rank 1; each side proves the identity key over it
+    const unsigned char* pub0 = _rank == 0 ? myPub : peerPub;
+    const unsigned char* pub1 = _rank == 0 ? peerPub : myPub;
+    std::vector<unsigned char> transcript;
+    const std::string label = "parsec-tcp-v1";
+    transcript.insert(transcript.end(), label.begin(), label.end());
+    transcript.insert(transcript.end(), pub0, pub0 + 32);
+    transcript.insert(transcript.end(), pub1, pub1 + 32);
+    auto proof = [&](int who) {
+        auto m = transcript;
+        m.push_back(static_cast<unsigned char>(who));
+        return hmacSha256(identity, m);
+    };
+    auto myProof = proof(_rank);
+    unsigned char peerProof[32];
+    writeAll(fd, myProof.data(), myProof.size());
+    if (!readAll(fd, peerProof, sizeof(peerProof))) {
+        throw std::runtime_error("secure transport: peer closed during handshake");
+    }
+    auto expected = proof(peer);
+    if (CRYPTO_memcmp(expected.data(), peerProof, 32) != 0) {
+        throw std::runtime_error("secure transport: peer failed identity check");
+    }
+
+    EVP_PKEY* theirs = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, peerPub, 32);
+    EVP_PKEY_CTX* dctx = EVP_PKEY_CTX_new(mine, nullptr);
+    std::vector<unsigned char> shared(32);
+    size_t sharedLen = shared.size();
+    cryptoCheck(theirs != nullptr && dctx != nullptr && EVP_PKEY_derive_init(dctx) == 1 &&
+                    EVP_PKEY_derive_set_peer(dctx, theirs) == 1 &&
+                    EVP_PKEY_derive(dctx, shared.data(), &sharedLen) == 1 && sharedLen == 32,
+                "X25519");
+    EVP_PKEY_CTX_free(dctx);
+    EVP_PKEY_free(theirs);
+    EVP_PKEY_free(mine);
+
+    // salt binds the keys to the authenticated transcript
+    auto salt = hmacSha256(identity, transcript);
+    auto k01 = hkdfSha256(shared, salt, "parsec-tcp-v1 0->1", KEY_LEN);
+    auto k10 = hkdfSha256(shared, salt, "parsec-tcp-v1 1->0", KEY_LEN);
+    OPENSSL_cleanse(shared.data(), shared.size());
+    OPENSSL_cleanse(identity.data(), identity.size());
+    const auto& sendKey = _rank == 0 ? k01 : k10;
+    const auto& recvKey = _rank == 0 ? k10 : k01;
+
+    auto* sctx = EVP_CIPHER_CTX_new();
+    auto* rctx = EVP_CIPHER_CTX_new();
+    cryptoCheck(sctx && EVP_EncryptInit_ex(sctx, EVP_aes_128_gcm(), nullptr, sendKey.data(), nullptr), "send ctx");
+    cryptoCheck(rctx && EVP_DecryptInit_ex(rctx, EVP_aes_128_gcm(), nullptr, recvKey.data(), nullptr), "recv ctx");
+    _sendCtx[peer] = sctx;
+    _recvCtx[peer] = rctx;
+    OPENSSL_cleanse(k01.data(), k01.size());
+    OPENSSL_cleanse(k10.data(), k10.size());
 }
 
 void TcpComm::establishConnections() {
@@ -384,15 +569,38 @@ void TcpComm::sendPayload(int receiverRank, int tag, const std::vector<char>& pa
     }
 
     MessageHeader header{static_cast<int32_t>(_rank), static_cast<int32_t>(tag), static_cast<uint64_t>(payload.size())};
+    auto* ctx = static_cast<EVP_CIPHER_CTX*>(_sendCtx.empty() ? nullptr : _sendCtx[receiverRank]);
 
     // Send header and payload in one write so a message is never split across two TCP segments by the caller.
-    std::vector<char> frame(sizeof(header) + payload.size());
+    std::vector<char> frame(sizeof(header) + payload.size() + (ctx ? GCM_TAG : 0));
     std::memcpy(frame.data(), &header, sizeof(header));
-    if (!payload.empty()) {
-        std::memcpy(frame.data() + sizeof(header), payload.data(), payload.size());
-    }
 
     std::lock_guard<std::mutex> lock(_sendMutexes[receiverRank]);
+    if (ctx) {
+        // the counter is taken under the send mutex, so wire order equals counter order
+        const uint64_t seq = _sendSeq[receiverRank]++;
+        unsigned char nonce[12];
+        makeNonce(seq, nonce);
+        int len = 0;
+        cryptoCheck(EVP_EncryptInit_ex(ctx, nullptr, nullptr, nullptr, nonce), "nonce");
+        cryptoCheck(EVP_EncryptUpdate(ctx, nullptr, &len, reinterpret_cast<const unsigned char*>(&header),
+                                      sizeof(header)),
+                    "aad");
+        auto* body = reinterpret_cast<unsigned char*>(frame.data() + sizeof(header));
+        const auto* plain = reinterpret_cast<const unsigned char*>(payload.data());
+        if (!payload.empty()) {
+            if (Conf::TCP_SECURE == Conf::TCP_SECURE_AEAD) {
+                cryptoCheck(EVP_EncryptUpdate(ctx, body, &len, plain, static_cast<int>(payload.size())), "encrypt");
+            } else {
+                std::memcpy(body, plain, payload.size());
+                cryptoCheck(EVP_EncryptUpdate(ctx, nullptr, &len, plain, static_cast<int>(payload.size())), "gmac");
+            }
+        }
+        cryptoCheck(EVP_EncryptFinal_ex(ctx, body + payload.size(), &len), "final");
+        cryptoCheck(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, GCM_TAG, body + payload.size()), "tag");
+    } else if (!payload.empty()) {
+        std::memcpy(frame.data() + sizeof(header), payload.data(), payload.size());
+    }
     writeAll(_peerFds[receiverRank], frame.data(), frame.size());
 }
 
@@ -443,11 +651,38 @@ bool TcpComm::readNextMessage(int senderRank, int& tag, std::vector<char>& paylo
     }
     tag = header.tag;
 
-    payload.resize(header.payloadSize);
+    auto* ctx = static_cast<EVP_CIPHER_CTX*>(_recvCtx.empty() ? nullptr : _recvCtx[senderRank]);
+    payload.resize(header.payloadSize + (ctx ? GCM_TAG : 0));
     if (!payload.empty()) {
         if (!readAll(_peerFds[senderRank], payload.data(), payload.size())) {
             return false;
         }
+    }
+    if (ctx) {
+        // only the next counter value is accepted: a replayed, dropped or reordered frame fails the tag check
+        const uint64_t seq = _recvSeq[senderRank]++;
+        unsigned char nonce[12];
+        makeNonce(seq, nonce);
+        auto* body = reinterpret_cast<unsigned char*>(payload.data());
+        const size_t n = header.payloadSize;
+        int len = 0;
+        cryptoCheck(EVP_DecryptInit_ex(ctx, nullptr, nullptr, nullptr, nonce), "nonce");
+        cryptoCheck(EVP_DecryptUpdate(ctx, nullptr, &len, reinterpret_cast<const unsigned char*>(&header),
+                                      sizeof(header)),
+                    "aad");
+        if (n > 0) {
+            if (Conf::TCP_SECURE == Conf::TCP_SECURE_AEAD) {
+                cryptoCheck(EVP_DecryptUpdate(ctx, body, &len, body, static_cast<int>(n)), "decrypt");
+            } else {
+                cryptoCheck(EVP_DecryptUpdate(ctx, nullptr, &len, body, static_cast<int>(n)), "gmac");
+            }
+        }
+        cryptoCheck(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, GCM_TAG, body + n), "tag");
+        if (EVP_DecryptFinal_ex(ctx, body + n, &len) != 1) {
+            throw std::runtime_error("secure transport: message from rank " + std::to_string(senderRank) +
+                                     " failed authentication (seq " + std::to_string(seq) + ")");
+        }
+        payload.resize(n);
     }
     return true;
 }

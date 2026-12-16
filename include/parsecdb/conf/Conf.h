@@ -30,6 +30,14 @@ class Conf {
 
     enum BmtT { BMT_BACKGROUND, BMT_JIT, BMT_FIXED };
 
+    // Protection of the TCP link between the two servers (TcpComm):
+    //   TCP_SECURE_OFF   plain TCP (default)
+    //   TCP_SECURE_AUTH  every message authenticated (AES-128-GMAC), anti-replay; payload in the clear
+    //   TCP_SECURE_AEAD  every message encrypted and authenticated (AES-128-GCM), anti-replay
+    // Both need TCP_IDENTITY_KEY on the servers: a file with the 32-byte key (raw or 64 hex characters)
+    // the two servers share; it authenticates the per-run X25519 key exchange.
+    enum TcpSecureT { TCP_SECURE_OFF, TCP_SECURE_AUTH, TCP_SECURE_AEAD };
+
   public:
     static void init(int argc, char** argv);
 
@@ -49,6 +57,8 @@ class Conf {
     inline static int THREAD_POOL_TYPE = ASYNC;
 
     inline static CommT COMM_TYPE = MPI;
+    inline static TcpSecureT TCP_SECURE = TCP_SECURE_OFF;
+    inline static std::string TCP_IDENTITY_KEY;
     inline static int BATCH_SIZE = 1000;
     inline static bool ENABLE_TRANSFER_COMPRESSION = false;
     inline static bool ENABLE_REDUNDANT_OT = true;

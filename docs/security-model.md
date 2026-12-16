@@ -25,6 +25,12 @@ message tags for concurrent operations, suitable randomness, and the documented 
 The MPI and TCP backends transport protocol messages; they should not be treated as encrypted network channels by
 default. Deployments must provide appropriate host, network, process, and transport protection.
 
+The TCP backend can protect the link between the two servers (`--tcp_secure=auth|aead`, see the README): a per-run
+X25519 key exchange authenticated with a pre-shared identity key, then AES-128-GCM per message with a sequence number
+as nonce (`auth`: integrity only; `aead`: integrity and confidentiality), which rejects altered, replayed, reordered
+and dropped messages. It authenticates the servers to each other only through that shared symmetric key, has no key
+rotation within a run beyond the per-run keys, and does not cover the client's links or the MPI backend.
+
 ## Randomness
 
 Shares, masks, BMT inputs, OT messages and choice bits are drawn from OpenSSL's CSPRNG (`RAND_bytes`) through
