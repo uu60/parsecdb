@@ -50,8 +50,8 @@ class TcpComm : public Comm {
     // (Conf::TCP_IDENTITY_KEY, --tcp_identity_key=<file>, 32 bytes or 64 hex chars), HKDF-SHA256. The 96-bit
     // nonce is the per-direction message counter, and the receiver accepts only the next counter value
     // (anti-replay, anti-reorder).
-    std::vector<void*> _sendCtx;  // EVP_CIPHER_CTX* per peer, used under _sendMutexes[peer]
-    std::vector<void*> _recvCtx;  // EVP_CIPHER_CTX* per peer, used only by that peer's reader thread
+    std::vector<void*> _sendCtx; // EVP_CIPHER_CTX* per peer, used under _sendMutexes[peer]
+    std::vector<void*> _recvCtx; // EVP_CIPHER_CTX* per peer, used only by that peer's reader thread
     std::vector<uint64_t> _sendSeq;
     std::vector<uint64_t> _recvSeq;
 

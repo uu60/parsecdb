@@ -16,10 +16,10 @@
 #include <unistd.h>
 
 #include <fstream>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/kdf.h>
-#include <openssl/crypto.h>
 
 namespace parsecdb {
 
@@ -85,7 +85,7 @@ std::vector<unsigned char> loadIdentityKey(const std::string& path) {
     }
     std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::vector<unsigned char> key;
-    if (raw.size() == 32) {   // a raw key: taken as it is (it may end in bytes that look like whitespace)
+    if (raw.size() == 32) { // a raw key: taken as it is (it may end in bytes that look like whitespace)
         key.assign(raw.begin(), raw.end());
     } else {
         std::string hex = raw;
@@ -344,7 +344,8 @@ void TcpComm::parseConfig(int argc, char** argv) {
 
 bool TcpComm::securedPeer(int peer) const {
     // only the server-server link: the client exists to feed inputs and check results
-    return Conf::TCP_SECURE != Conf::TCP_SECURE_OFF && (_rank == 0 || _rank == 1) && (peer == 0 || peer == 1) && peer != _rank;
+    return Conf::TCP_SECURE != Conf::TCP_SECURE_OFF && (_rank == 0 || _rank == 1) && (peer == 0 || peer == 1) &&
+           peer != _rank;
 }
 
 void TcpComm::secureHandshake(int peer) {
@@ -583,9 +584,9 @@ void TcpComm::sendPayload(int receiverRank, int tag, const std::vector<char>& pa
         makeNonce(seq, nonce);
         int len = 0;
         cryptoCheck(EVP_EncryptInit_ex(ctx, nullptr, nullptr, nullptr, nonce), "nonce");
-        cryptoCheck(EVP_EncryptUpdate(ctx, nullptr, &len, reinterpret_cast<const unsigned char*>(&header),
-                                      sizeof(header)),
-                    "aad");
+        cryptoCheck(
+            EVP_EncryptUpdate(ctx, nullptr, &len, reinterpret_cast<const unsigned char*>(&header), sizeof(header)),
+            "aad");
         auto* body = reinterpret_cast<unsigned char*>(frame.data() + sizeof(header));
         const auto* plain = reinterpret_cast<const unsigned char*>(payload.data());
         if (!payload.empty()) {
@@ -667,9 +668,9 @@ bool TcpComm::readNextMessage(int senderRank, int& tag, std::vector<char>& paylo
         const size_t n = header.payloadSize;
         int len = 0;
         cryptoCheck(EVP_DecryptInit_ex(ctx, nullptr, nullptr, nullptr, nonce), "nonce");
-        cryptoCheck(EVP_DecryptUpdate(ctx, nullptr, &len, reinterpret_cast<const unsigned char*>(&header),
-                                      sizeof(header)),
-                    "aad");
+        cryptoCheck(
+            EVP_DecryptUpdate(ctx, nullptr, &len, reinterpret_cast<const unsigned char*>(&header), sizeof(header)),
+            "aad");
         if (n > 0) {
             if (Conf::TCP_SECURE == Conf::TCP_SECURE_AEAD) {
                 cryptoCheck(EVP_DecryptUpdate(ctx, body, &len, body, static_cast<int>(n)), "decrypt");
